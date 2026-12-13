@@ -387,6 +387,28 @@ async def test_ble_get_boiler_details(
     await client.disconnect()
 
 
+async def test_ble_get_boiler_details_keeps_decimals(
+    bleak_client: FakeBleakClient, ble_device: BLEDevice
+) -> None:
+    """Test that fractional boiler temperatures are not truncated."""
+    bleak_client.values[READ_CHAR] = (
+        b'[{"id":"CoffeeBoiler1","isEnabled":true,"target":92.5,"current":90.2}]'
+    )
+
+    client = LaMarzoccoBluetoothClient(ble_device, "token")
+    response = await client.get_boilers()
+
+    assert response == [
+        BluetoothBoilerDetails(
+            id=BoilerType.COFFEE,
+            is_enabled=True,
+            target=92.5,
+            current=90.2,
+        ),
+    ]
+    await client.disconnect()
+
+
 async def test_ble_get_smart_standby_details(
     bleak_client: FakeBleakClient, ble_device: BLEDevice
 ) -> None:
