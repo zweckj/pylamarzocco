@@ -45,8 +45,8 @@ class BluetoothBoilerDetails(DataClassJSONMixin):
 
     id: BoilerType
     is_enabled: bool = field(metadata=field_options(alias="isEnabled"))
-    target: int
-    current: int
+    target: float
+    current: float
 
 
 @dataclass(kw_only=True)

@@ -363,7 +363,7 @@ async def test_ble_get_boiler_details(
 ) -> None:
     """Test getting boiler details."""
     bleak_client.values[READ_CHAR] = (
-        b'[{"id":"SteamBoiler","isEnabled":true,"target":131,"current":45},{"id":"CoffeeBoiler1","isEnabled":true,"target":94,"current":65}]'
+        b'[{"id":"SteamBoiler","isEnabled":true,"target":131,"current":45},{"id":"CoffeeBoiler1","isEnabled":true,"target":92.5,"current":65.3}]'
     )
 
     client = LaMarzoccoBluetoothClient(ble_device, "token")
@@ -380,8 +380,8 @@ async def test_ble_get_boiler_details(
         BluetoothBoilerDetails(
             id=BoilerType.COFFEE,
             is_enabled=True,
-            target=94,
-            current=65,
+            target=92.5,
+            current=65.3,
         ),
     ]
     await client.disconnect()
