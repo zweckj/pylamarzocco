@@ -167,6 +167,8 @@ class FakeBleakClient:
         # the token the machine accepts, and the reads until it confirms it
         self.token = "token"
         self.auth_confirm_reads = 1
+        # like with BlueZ, a link set up from the cached services rejects the token
+        self.cache_rejects_token = False
         # value read from each characteristic
         self.values: dict[str, bytes] = {SETTINGS_CHAR: COMMAND_SUCCESS}
         # characteristics the machine lacks, or that the cached services lack
@@ -247,7 +249,9 @@ class FakeBleakClient:
         self._check_connected()
         self.writes.append((char_specifier, bytes(data)))
         if char_specifier == AUTH_CHAR:
-            self._authenticated = bytes(data) == self.token.encode()
+            self._authenticated = bytes(data) == self.token.encode() and not (
+                self._from_cache and self.cache_rejects_token
+            )
             self._auth_reads = 0
 
     def _read_gatt_char(self, char_specifier: str, **_: Any) -> bytearray:
@@ -627,10 +631,15 @@ async def test_auth_read_back_failure(
     ):
         await client.set_power(True)
 
-    assert bleak_client.read_gatt_char.await_count == 10
+    # 10 reads with the cached services, then 10 without them
+    assert bleak_client.read_gatt_char.await_count == 20
+    assert [
+        connect.kwargs["use_services_cache"]
+        for connect in bleak_client.establish_connection.call_args_list
+    ] == [True, False]
     assert not client.is_connected
     assert not bleak_client.is_connected
-    bleak_client.disconnect.assert_awaited_once()
+    assert bleak_client.disconnect.await_count == 2
 
 
 async def test_auth_read_back_retries_until_confirmed(
@@ -646,6 +655,29 @@ async def test_auth_read_back_retries_until_confirmed(
     # 3 authentication reads and the command status
     assert bleak_client.read_gatt_char.await_count == 4
     assert client.is_connected
+    await client.disconnect()
+
+
+async def test_auth_retries_without_services_cache(
+    bleak_client: FakeBleakClient, ble_device: BLEDevice
+) -> None:
+    """Test a token rejected on a cached link is sent again after discovery."""
+    bleak_client.cache_rejects_token = True
+    client = LaMarzoccoBluetoothClient(ble_device, "token")
+
+    with patch("pylamarzocco.clients._bluetooth.AUTH_READ_INTERVAL", 0):
+        await client.set_power(True)
+        await client.disconnect()
+        # every connection tries the cache first, the adapter can differ
+        await client.set_power(False)
+
+    assert [
+        connect.kwargs["use_services_cache"]
+        for connect in bleak_client.establish_connection.call_args_list
+    ] == [True, False, True, False]
+    bleak_client.clear_cache.assert_not_awaited()
+    assert client.is_connected
+    assert not client.authentication_failed
     await client.disconnect()
 
 
@@ -1089,8 +1121,8 @@ async def test_shot_counter_gives_up_after_auth_failures(
         bleak_client.drop_connection()
         await _wait_for(_no_background_tasks)
 
-    # initial connection + 3 failed reconnects
-    assert bleak_client.establish_connection.await_count == 4
+    # initial connection + 3 failed reconnects, each with and without the cache
+    assert bleak_client.establish_connection.await_count == 7
     assert client.authentication_failed
     assert not client.shot_counter_active
     assert not client.is_connected
