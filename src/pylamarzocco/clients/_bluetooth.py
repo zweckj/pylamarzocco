@@ -238,18 +238,18 @@ class LaMarzoccoBluetoothClient:
             # a new connection never has active notifications
             self._shot_counter_subscribed = False
             try:
-                if self._ble_device_callback is not None:
-                    self._ble_device = self._ble_device_callback()
-                self._client = await establish_connection(
-                    BleakClientWithServiceCache,
-                    self._ble_device,
-                    self._ble_device.name or "Unknown",
-                    disconnected_callback=self._on_bleak_disconnected,
-                    max_attempts=3,
-                    ble_device_callback=self._ble_device_callback,
-                    use_services_cache=use_services_cache,
-                )
-                await self._authenticate()
+                try:
+                    await self._connect(use_services_cache)
+                except BluetoothAuthenticationFailed:
+                    if not use_services_cache:
+                        raise
+                    # with BlueZ, the cached services skip waiting for the link
+                    # setup, and the machine then rejects the token
+                    _logger.debug(
+                        "Authentication with cached services failed, retrying without"
+                    )
+                    await self._disconnect_internal()
+                    await self._connect(use_services_cache=False)
             except BaseException as e:
                 # also on cancellation: never keep an unauthenticated link
                 _logger.error("Failed to connect to Bluetooth device: %r", e)
@@ -265,6 +265,21 @@ class LaMarzoccoBluetoothClient:
                 # Start the disconnect timer
                 self._reset_disconnect_timer()
                 self._set_connected(True)
+
+    async def _connect(self, use_services_cache: bool) -> None:
+        """Connect to the device and authenticate."""
+        if self._ble_device_callback is not None:
+            self._ble_device = self._ble_device_callback()
+        self._client = await establish_connection(
+            BleakClientWithServiceCache,
+            self._ble_device,
+            self._ble_device.name or "Unknown",
+            disconnected_callback=self._on_bleak_disconnected,
+            max_attempts=3,
+            ble_device_callback=self._ble_device_callback,
+            use_services_cache=use_services_cache,
+        )
+        await self._authenticate()
 
     def _reset_disconnect_timer(self) -> None:
         """Reset the auto-disconnect timer."""
