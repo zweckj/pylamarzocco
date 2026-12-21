@@ -1195,6 +1195,12 @@ class LaMarzoccoMachine(LaMarzoccoThing):
                 # Check if command succeeded
                 if result.status.lower() == "success":
                     return True
+                _LOGGER.debug(
+                    "Machine rejected Bluetooth command %s: %s (%s)",
+                    command,
+                    result.message,
+                    result.status,
+                )
             except (BleakError, BluetoothConnectionFailed) as exc:
                 msg = "Could not send command to bluetooth device, even though initalized."
 

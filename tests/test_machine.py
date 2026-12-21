@@ -1,6 +1,7 @@
 """Test the machine module."""
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,7 @@ from pylamarzocco.exceptions import (
 )
 from pylamarzocco.models import (
     BluetoothBrewingData,
+    BluetoothCommandStatus,
     BluetoothMachineTelemetry,
     BluetoothShotCounterUpdate,
     BrewByWeightDoses,
@@ -1228,6 +1230,27 @@ async def test_set_smart_standby_with_auto_standby_support(
     mock_bluetooth_client.set_smart_standby.assert_called_once_with(
         enabled=True, mode=SmartStandByType.POWER_ON, minutes=90
     )
+
+
+async def test_rejected_bluetooth_command_is_logged(
+    mock_machine: LaMarzoccoMachine,
+    mock_bluetooth_client: MagicMock,
+    mock_cloud_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Test the reply of a rejected Bluetooth command is logged before the fallback."""
+    mock_bluetooth_client.set_power.return_value = BluetoothCommandStatus(
+        id="ble", message="error executing", status="error"
+    )
+    mock_cloud_client.set_power.return_value = True
+
+    with caplog.at_level(logging.DEBUG, logger="pylamarzocco.devices._machine"):
+        assert await mock_machine.set_power(False)
+
+    assert "Machine rejected Bluetooth command set_power: error executing (error)" in (
+        caplog.text
+    )
+    mock_cloud_client.set_power.assert_called_once()
 
 
 async def test_bluetooth_failure_without_cloud(
