@@ -865,7 +865,7 @@ wheels = [
 
 [[package]]
 name = "pylamarzocco"
-version = "2.7.0"
+version = "2.6.3"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
