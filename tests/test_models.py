@@ -1,6 +1,7 @@
 """Testing models serialization and deserialization."""
 
 import logging
+from typing import Any
 
 import pytest
 from syrupy import SnapshotAssertion
@@ -419,3 +420,64 @@ def test_shot_counter_supported(value: bool | None, expected: bool) -> None:
 def test_model_name_from_bluetooth_family(family: str, model_name: ModelName) -> None:
     """Test mapping the Bluetooth machine capability families to model names."""
     assert ModelName.from_string(family) is model_name
+
+
+def _dashboard_with(*widgets: dict[str, Any]) -> dict[str, Any]:
+    """Return the dashboard of a Micra with additional widgets."""
+    dashboard = load_fixture("machine", "dashboard_micra.json")
+    dashboard["widgets"].extend(widgets)
+    return dashboard
+
+
+def test_unsupported_widget_is_ignored(caplog: pytest.LogCaptureFixture) -> None:
+    """Test a known widget without a model doesn't fail the others.
+
+    It is only logged for debugging, as machines may send it with every update.
+    """
+    expected = ThingDashboardConfig.from_dict(_dashboard_with())
+
+    dashboard = ThingDashboardConfig.from_dict(
+        _dashboard_with(
+            {"code": "CMCupWarmer", "index": 1, "output": {"enabled": True}}
+        )
+    )
+
+    assert dashboard.config == expected.config
+    assert dashboard.invalid_widgets == []
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("output", "reason"),
+    [
+        # core#145759: a new dose mode made the whole dashboard unavailable
+        pytest.param(
+            {"scaleConnected": True, "mode": "New", "doses": {}}, "New", id="new_value"
+        ),
+        pytest.param({"scaleConnected": True}, "mode", id="missing_field"),
+        pytest.param(None, "mode", id="no_output"),
+    ],
+)
+def test_invalid_widget_is_ignored(
+    caplog: pytest.LogCaptureFixture, output: dict[str, Any] | None, reason: str
+) -> None:
+    """Test a widget with unexpected content doesn't fail the others."""
+    expected = ThingDashboardConfig.from_dict(_dashboard_with())
+
+    dashboard = ThingDashboardConfig.from_dict(
+        _dashboard_with({"code": "CMBrewByWeightDoses", "index": 1, "output": output})
+    )
+
+    assert dashboard.config == expected.config
+    assert dashboard.invalid_widgets == [WidgetType.CM_BREW_BY_WEIGHT_DOSES]
+    (record,) = caplog.records
+    assert "CMBrewByWeightDoses" in record.message
+    assert reason in record.message
+
+
+def test_connection_date_default_is_not_shared() -> None:
+    """Test the default connection date is the time of creation."""
+    first = ThingDashboardConfig(serial_number="1")
+    second = ThingDashboardConfig(serial_number="2")
+
+    assert first.connection_date < second.connection_date

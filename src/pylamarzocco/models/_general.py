@@ -7,10 +7,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import cache
 from typing import Annotated, Any, ClassVar
 
 from aiohttp import ClientWebSocketResponse
 from mashumaro import field_options
+from mashumaro.exceptions import InvalidFieldValue, MissingField
 from mashumaro.mixins.json import DataClassJSONMixin
 from mashumaro.types import Discriminator
 
@@ -67,13 +69,46 @@ def filter_valid_widgets(
     return valid_items
 
 
-def prepare_widgets(d: dict[str, Any], field_name: str) -> None:
-    """Drop unknown widgets and set the output discriminator on the rest."""
-    valid_widgets = filter_valid_widgets(d.get(field_name, []), field_name)
-    for item in valid_widgets:
+@cache
+def _supported_widgets() -> set[WidgetType]:
+    """Return the widget types that have an output class."""
+    classes = BaseWidgetOutput.__subclasses__()
+    for cls in classes:
+        classes.extend(cls.__subclasses__())
+    return {cls.widget_type for cls in classes if hasattr(cls, "widget_type")}
+
+
+def prepare_widgets(d: dict[str, Any], field_name: str) -> list[str]:
+    """Drop widgets that can't be parsed, so they don't fail the other ones.
+
+    Also sets the output discriminator on the remaining widgets. Returns the
+    codes of the supported widgets that were dropped because of their content.
+    """
+    valid_widgets = []
+    invalid_codes = []
+    for item in filter_valid_widgets(d.get(field_name, []), field_name):
         assert isinstance(item, dict)
-        item["output"]["widget_type"] = item["code"]
+        code = item["code"]
+        if code not in _supported_widgets():
+            _LOGGER.debug("Ignoring unsupported widget: %s", item)
+            continue
+        if not item.get("output"):
+            item["output"] = {}
+        item["output"]["widget_type"] = code
+        try:
+            Widget.from_dict(item)
+        except (InvalidFieldValue, MissingField) as err:
+            _LOGGER.warning(
+                "Widget %s in field '%s' could not be parsed: %s",
+                code,
+                field_name,
+                err.__context__ or err,
+            )
+            invalid_codes.append(code)
+        else:
+            valid_widgets.append(item)
     d[field_name] = valid_widgets
+    return invalid_codes
 
 
 @dataclass(kw_only=True)
@@ -110,7 +145,7 @@ class Thing(DataClassJSONMixin):
             alias="connectionDate",
             deserialize=from_epoch_ms,
         ),
-        default=datetime.now(timezone.utc),
+        default_factory=lambda: datetime.now(timezone.utc),
     )
     offline_mode: bool = field(
         metadata=field_options(alias="offlineMode"), default=False

@@ -171,6 +171,16 @@ class LaMarzoccoThing:
     ) -> None:
         """Handler for receiving a websocket message."""
         if config.widgets:
+            # keep the last known state of widgets that couldn't be parsed
+            missing = set(config.invalid_widgets) - config.config.keys()
+            config.widgets.extend(
+                widget for widget in self.dashboard.widgets if widget.code in missing
+            )
+            config.config.update(
+                (code, output)
+                for code, output in self.dashboard.config.items()
+                if code in missing
+            )
             self.dashboard.widgets = config.widgets
             self.dashboard.config = config.config
             self._dashboard_config_updated()

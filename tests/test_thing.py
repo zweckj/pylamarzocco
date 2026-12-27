@@ -1,5 +1,6 @@
 """Test the base thing module."""
 
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -9,7 +10,9 @@ from pylamarzocco.const import MachineMode, MachineState, WidgetType
 from pylamarzocco.devices import LaMarzoccoThing
 from pylamarzocco.exceptions import CloudOnlyFunctionality
 from pylamarzocco.models import (
+    MachineStatus,
     ThingDashboardConfig,
+    ThingDashboardWebsocketConfig,
     ThingSchedulingSettings,
     ThingSettings,
     ThingStatistics,
@@ -17,7 +20,7 @@ from pylamarzocco.models import (
     WebSocketDetails,
 )
 
-from .conftest import machine_status, websocket_config
+from .conftest import load_fixture, machine_status, websocket_config
 
 
 @pytest.fixture(name="mock_thing")
@@ -159,3 +162,34 @@ async def test_to_dict(mock_thing: LaMarzoccoThing, serial: str) -> None:
     assert result["settings"] == mock_thing.settings.to_dict()
     assert result["statistics"] == mock_thing.statistics.to_dict()
     assert result["schedule"] == mock_thing.schedule.to_dict()
+
+
+async def test_websocket_keeps_last_state_of_invalid_widget(
+    mock_thing: LaMarzoccoThing, mock_cloud_client: MagicMock
+) -> None:
+    """Test a widget that can't be parsed anymore doesn't disappear.
+
+    Home Assistant expects that a widget stays once it was there.
+    """
+    update = load_fixture("machine", "config_micra.json")
+    mock_thing.dashboard = ThingDashboardConfig.from_dict(
+        load_fixture("machine", "dashboard_micra.json")
+    )
+    coffee_boiler = mock_thing.dashboard.config[WidgetType.CM_COFFEE_BOILER]
+    for widget in update["widgets"]:
+        if widget["code"] == "CMCoffeeBoiler":
+            widget["output"]["status"] = "NewStatus"
+        elif widget["code"] == "CMMachineStatus":
+            widget["output"]["mode"] = "EcoMode"
+    await mock_thing.connect_dashboard_websocket()
+    receive = mock_cloud_client.websocket_connect.call_args.kwargs[
+        "notification_callback"
+    ]
+
+    receive(ThingDashboardWebsocketConfig.from_dict(update))
+
+    dashboard = mock_thing.dashboard
+    assert dashboard.config[WidgetType.CM_COFFEE_BOILER] is coffee_boiler
+    assert [w.code for w in dashboard.widgets].count(WidgetType.CM_COFFEE_BOILER) == 1
+    machine_status = cast(MachineStatus, dashboard.config[WidgetType.CM_MACHINE_STATUS])
+    assert machine_status.mode is MachineMode.ECO_MODE
