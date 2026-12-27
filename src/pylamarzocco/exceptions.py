@@ -17,6 +17,10 @@ class RequestNotSuccessful(LaMarzoccoError):
     """Error to indicate didn't get a 200 response"""
 
 
+class RequestTimeout(RequestNotSuccessful, TimeoutError):
+    """Error to indicate a request took too long"""
+
+
 class BluetoothConnectionFailed(LaMarzoccoError):
     """Error to indicate we couldn't successfully connect through bluetooth"""
 

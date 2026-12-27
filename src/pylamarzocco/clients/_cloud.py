@@ -10,7 +10,9 @@ import uuid
 from asyncio import Future, wait_for
 from collections.abc import Callable
 from http import HTTPMethod
-from typing import Any
+from types import TracebackType
+from typing import Any, Self
+from urllib.parse import urlencode
 
 from aiohttp import (
     ClientConnectionError,
@@ -48,6 +50,7 @@ from pylamarzocco.exceptions import (
     AuthFail,
     PolicyAcceptanceRequired,
     RequestNotSuccessful,
+    RequestTimeout,
 )
 from pylamarzocco.models import (
     AccessToken,
@@ -109,6 +112,7 @@ class LaMarzoccoCloudClient:
         client: ClientSession | None = None,
     ) -> None:
         """Set the cloud client up."""
+        self._owns_session = client is None
         self._client = ClientSession() if client is None else client
         self._username = username
         self._password = password
@@ -117,6 +121,22 @@ class LaMarzoccoCloudClient:
         self._access_token_lock = asyncio.Lock()
         self._pending_commands: dict[str, Future[CommandResponse]] = {}
         self.websocket = WebSocketDetails()
+
+    async def close(self) -> None:
+        """Close the session, unless it was passed to the client."""
+        if self._owns_session:
+            await self._client.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.close()
 
     # region Authentication
     async def async_register_client(self) -> None:
@@ -150,7 +170,11 @@ class LaMarzoccoCloudClient:
                 self._access_token = await self._async_sign_in()
 
             elif self._access_token.expires_at < time.time() + TOKEN_TIME_TO_REFRESH:
-                self._access_token = await self._async_refresh_token()
+                try:
+                    self._access_token = await self._async_refresh_token()
+                except AuthFail:
+                    _LOGGER.debug("Refreshing the access token was rejected")
+                    self._access_token = await self._async_sign_in()
 
             return self._access_token.access_token
 
@@ -185,7 +209,7 @@ class LaMarzoccoCloudClient:
             data=data,
             auth_fail_message="Invalid username or password",
         )
-        return AccessToken.from_dict(await response.json())
+        return AccessToken.from_dict(await self._read_json(response))
 
     # endregion
 
@@ -210,10 +234,20 @@ class LaMarzoccoCloudClient:
         if not (await response.read()).strip():
             _LOGGER.debug("Request to %s successful (empty response)", url)
             return {}
-        json_response = await response.json()
+        json_response = await self._read_json(response)
         _LOGGER.debug("Request to %s successful", url)
         _LOGGER.debug("Response: %s", _mask_bluetooth_token(json_response))
         return json_response
+
+    @staticmethod
+    async def _read_json(response: ClientResponse) -> Any:
+        """Return the JSON of a response."""
+        try:
+            return await response.json()
+        except (ClientError, ValueError) as ex:
+            raise RequestNotSuccessful(
+                f"Endpoint {response.url} sent an invalid response: {ex}"
+            ) from ex
 
     async def _request(
         self,
@@ -233,6 +267,9 @@ class LaMarzoccoCloudClient:
                 timeout=ClientTimeout(total=timeout),
                 headers=headers,
             )
+            await response.read()
+        except TimeoutError as ex:
+            raise RequestTimeout(f"Request to endpoint {url} timed out") from ex
         except ClientError as ex:
             raise RequestNotSuccessful(
                 f"Error during HTTP request. Request to endpoint {url} failed with error: {ex}"
@@ -340,8 +377,7 @@ class LaMarzoccoCloudClient:
 
         # Append query parameters if kwargs is provided
         if kwargs:
-            query_params = "&".join(f"{key}={value}" for key, value in kwargs.items())
-            url = f"{url}?{query_params}"
+            url = f"{url}?{urlencode(kwargs)}"
 
         result = await self._rest_api_call(url=url, method=HTTPMethod.GET, timeout=10)
         return result["output"]
