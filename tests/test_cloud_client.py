@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from http import HTTPMethod
@@ -11,7 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from aiohttp import ClientError, web
+from aiohttp import ClientError, ClientResponse, ClientSession, web
 from aiointercept import aiointercept
 from syrupy import SnapshotAssertion
 from yarl import URL
@@ -37,7 +38,9 @@ from pylamarzocco.const import (
 from pylamarzocco.exceptions import (
     AuthFail,
     PolicyAcceptanceRequired,
+    LaMarzoccoError,
     RequestNotSuccessful,
+    RequestTimeout,
 )
 from pylamarzocco.models import (
     PourOverRecipe,
@@ -660,6 +663,75 @@ async def test_access_token_connection_error(
         await client.async_get_access_token()
 
 
+@pytest.mark.parametrize("status", [401, 403])
+async def test_rejected_refresh_signs_in(
+    mock_aiointercept: aiointercept, client: LaMarzoccoCloudClient, status: int
+) -> None:
+    """Test the password is used if the refresh token isn't valid anymore."""
+    await client.async_get_access_token()
+    mock_aiointercept.clear()
+    mock_aiointercept.post(f"{CUSTOMER_APP_URL}/auth/refreshtoken", status=status)
+    mock_aiointercept.post(
+        f"{CUSTOMER_APP_URL}/auth/signin",
+        payload={"accessToken": "new-token", "refreshToken": "new-refresh"},
+    )
+
+    with patch("pylamarzocco.clients._cloud.TOKEN_TIME_TO_REFRESH", new=432001):
+        assert await client.async_get_access_token() == "new-token"
+
+
+@pytest.mark.parametrize(
+    ("refresh", "exception"),
+    [
+        pytest.param({"status": 401}, AuthFail, id="password_rejected_too"),
+        pytest.param(
+            {"status": 403, "payload": {"code": "USER_MUST_ACCEPT_POLICY"}},
+            PolicyAcceptanceRequired,
+            id="policy",
+        ),
+        pytest.param({"status": 500}, RequestNotSuccessful, id="server_error"),
+    ],
+)
+async def test_refresh_failure(
+    mock_aiointercept: aiointercept,
+    client: LaMarzoccoCloudClient,
+    refresh: dict[str, Any],
+    exception: type[LaMarzoccoError],
+) -> None:
+    """Test the errors of a refresh that signing in can't solve."""
+    await client.async_get_access_token()
+    mock_aiointercept.clear()
+    mock_aiointercept.post(f"{CUSTOMER_APP_URL}/auth/refreshtoken", **refresh)
+    mock_aiointercept.post(f"{CUSTOMER_APP_URL}/auth/signin", status=401)
+
+    with (
+        patch("pylamarzocco.clients._cloud.TOKEN_TIME_TO_REFRESH", new=432001),
+        pytest.raises(exception) as exc_info,
+    ):
+        await client.async_get_access_token()
+
+    assert exc_info.type is exception
+
+
+async def test_own_session_is_closed(mock_aiointercept: aiointercept) -> None:
+    """Test the client only closes a session that it created."""
+    with patch.object(
+        ClientSession, "close", autospec=True, side_effect=ClientSession.close
+    ) as close:
+        async with LaMarzoccoCloudClient("test", "test", MOCK_SECRET_DATA) as client:
+            await client.async_get_access_token()
+            close.assert_not_called()
+        close.assert_awaited_once()
+
+        async with ClientSession() as session:
+            close.reset_mock()
+            async with LaMarzoccoCloudClient(
+                "test", "test", MOCK_SECRET_DATA, session
+            ):
+                pass
+            close.assert_not_called()
+
+
 async def test_refresh_token_without_access_token(
     client: LaMarzoccoCloudClient,
 ) -> None:
@@ -711,6 +783,49 @@ async def test_rest_api_call_connection_error(
         await client.get_thing_dashboard(serial)
 
 
+@pytest.mark.parametrize("target", [ClientSession, ClientResponse])
+async def test_rest_api_call_timeout(
+    mock_aiointercept: aiointercept,
+    serial: str,
+    client: LaMarzoccoCloudClient,
+    target: type,
+) -> None:
+    """Test a timeout is a library error, before and after the response started.
+
+    It stays a TimeoutError, which Home Assistant handles separately.
+    """
+    await client.async_get_access_token()
+    mock_aiointercept.get(url=f"{CUSTOMER_APP_URL}/things/{serial}/dashboard")
+    method = {ClientSession: "request", ClientResponse: "read"}[target]
+
+    with (
+        patch.object(target, method, side_effect=TimeoutError),
+        pytest.raises(RequestTimeout) as exc_info,
+    ):
+        await client.get_thing_dashboard(serial)
+
+    assert isinstance(exc_info.value, RequestNotSuccessful)
+    assert isinstance(exc_info.value, TimeoutError)
+
+
+@pytest.mark.parametrize("content_type", ["text/html", "application/json"])
+async def test_rest_api_call_invalid_json(
+    mock_aiointercept: aiointercept,
+    serial: str,
+    client: LaMarzoccoCloudClient,
+    content_type: str,
+) -> None:
+    """Test a successful response that isn't JSON is a library error."""
+    mock_aiointercept.get(
+        url=f"{CUSTOMER_APP_URL}/things/{serial}/dashboard",
+        body="<html>Maintenance</html>",
+        content_type=content_type,
+    )
+
+    with pytest.raises(RequestNotSuccessful, match="invalid response"):
+        await client.get_thing_dashboard(serial)
+
+
 async def test_get_thing_coffee_and_flush_trend(
     mock_aiointercept: aiointercept,
     serial: str,
@@ -740,6 +855,22 @@ async def test_get_thing_coffee_and_flush_trend(
     assert result.days == 7
     assert result.timezone == "Europe/Berlin"
     assert result.coffees[0].value == 3
+
+
+async def test_statistics_parameters_are_encoded(
+    mock_aiointercept: aiointercept, serial: str, client: LaMarzoccoCloudClient
+) -> None:
+    """Test a + in a timezone isn't sent as a space."""
+    url = f"{CUSTOMER_APP_URL}/things/{serial}/stats/COFFEE_AND_FLUSH_TREND/1"
+    mock_aiointercept.get(
+        re.compile(f"{re.escape(url)}.*"),
+        payload={"output": {"days": 7, "timezone": "Etc/GMT+2", "coffees": []}},
+    )
+
+    await client.get_thing_coffee_and_flush_trend(serial, days=7, timezone="Etc/GMT+2")
+
+    (_, request) = mock_aiointercept.ordered_requests[-1]
+    assert request.url.query == {"days": "7", "timezone": "Etc/GMT+2"}
 
 
 async def test_get_thing_last_coffee(
