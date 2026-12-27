@@ -86,6 +86,10 @@ _LOGGER = logging.getLogger(__name__)
 
 TOKEN_TIME_TO_REFRESH = 10 * 60  # 10 minutes before expiration
 PENDING_COMMAND_TIMEOUT = 10
+RECONNECT_INITIAL_DELAY = 1  # seconds
+RECONNECT_MAX_DELAY = 60  # seconds
+# a connection that lasted this long wasn't refused, so the delay starts over
+RECONNECT_RESET_TIME = 60  # seconds
 
 
 def _mask_bluetooth_token(data: Any) -> Any:
@@ -121,6 +125,7 @@ class LaMarzoccoCloudClient:
         self._access_token_lock = asyncio.Lock()
         self._pending_commands: dict[str, Future[CommandResponse]] = {}
         self.websocket = WebSocketDetails()
+        self._websocket_loops: dict[str, object] = {}
 
     async def close(self) -> None:
         """Close the session, unless it was passed to the client."""
@@ -427,8 +432,15 @@ class LaMarzoccoCloudClient:
         disconnect_callback: Callable[[], Any] | None = None,
         auto_reconnect: bool = True,
     ) -> None:
-        """Connect to the websocket of the machine."""
-        while auto_reconnect:
+        """Connect to the websocket of the machine.
+
+        With auto_reconnect, this only returns if connecting failed or if it was
+        called again for the machine while waiting to reconnect.
+        """
+        loop = self._websocket_loops[serial_number] = object()
+        delay = RECONNECT_INITIAL_DELAY
+        while True:
+            started_at = time.monotonic()
             try:
                 async with await self._client.ws_connect(
                     f"wss://{BASE_URL}/ws/connect",
@@ -463,6 +475,21 @@ class LaMarzoccoCloudClient:
             finally:
                 if disconnect_callback is not None:
                     disconnect_callback()
+
+            if not auto_reconnect:
+                return
+            if time.monotonic() - started_at >= RECONNECT_RESET_TIME:
+                delay = RECONNECT_INITIAL_DELAY
+            _LOGGER.debug("Reconnecting websocket in %s seconds", delay)
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                _LOGGER.debug("WebSocket cancellation successful")
+                return
+            if self._websocket_loops[serial_number] is not loop:
+                _LOGGER.debug("Another call connects the websocket already")
+                return
+            delay = min(delay * 2, RECONNECT_MAX_DELAY)
 
     async def __setup_websocket_connection(
         self,
@@ -560,8 +587,11 @@ class LaMarzoccoCloudClient:
 
         # notify if there is the result for a pending command
         for command in config.commands:
-            if command.id in self._pending_commands:
-                self._pending_commands[command.id].set_result(command)
+            if command.status in (CommandStatus.PENDING, CommandStatus.IN_PROGRESS):
+                continue
+            future = self._pending_commands.get(command.id)
+            if future is not None and not future.done():
+                future.set_result(command)
 
         # notify any external listeners
         if notification_callback is not None:
