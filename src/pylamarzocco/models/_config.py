@@ -48,12 +48,15 @@ class ThingConfig(DataClassJSONMixin):
 
     widgets: list[Widget] = field(default_factory=list)
     config: dict[WidgetType, BaseWidgetOutput] = field(default_factory=dict)
+    # widgets that were sent, but are missing above because of their content
+    invalid_widgets: list[WidgetType] = field(
+        metadata=field_options(serialize="omit"), default_factory=list, repr=False
+    )
 
     @classmethod
     @override
     def __pre_deserialize__(cls, d: dict[str, Any]) -> dict[str, Any]:
-        prepare_widgets(d, "widgets")
-        return d
+        return d | {"invalid_widgets": prepare_widgets(d, "widgets")}
 
     @classmethod
     @override
