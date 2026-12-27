@@ -35,7 +35,7 @@ dev = [
     "pytest == 8.3.3",
     "pytest-asyncio == 0.24.0",
     "pytest-cov == 6.0.0",
-    "aiointercept == 0.1.11",
+    "aiointercept == 1.0.0",
     "mypy == 2.5.0",
     "ruff == 0.15.15",
 ]
