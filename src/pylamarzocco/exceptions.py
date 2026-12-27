@@ -49,3 +49,7 @@ class OperationNotAvailable(LaMarzoccoError):
 
 class BluetoothAuthenticationFailed(BluetoothConnectionFailed):
     """Error to indicate the machine rejected the Bluetooth auth token"""
+
+
+class BluetoothInvalidResponse(BluetoothConnectionFailed, ValueError):
+    """Error to indicate the machine sent a reply that can't be read"""
