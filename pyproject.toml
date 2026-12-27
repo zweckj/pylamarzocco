@@ -1,6 +1,6 @@
 [project]
 name = "pylamarzocco"
-version = "2.6.2"
+version = "2.7.0"
 license = "MIT"
 description = "A Python implementation of the La Marzocco API"
 readme = "README.md"
@@ -36,6 +36,8 @@ dev = [
     "pytest-asyncio == 0.24.0",
     "pytest-cov == 6.0.0",
     "aiointercept == 0.1.11",
+    "mypy == 2.5.0",
+    "ruff == 0.15.15",
 ]
 
 [build-system]

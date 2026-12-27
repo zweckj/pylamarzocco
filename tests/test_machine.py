@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -45,6 +45,7 @@ from pylamarzocco.models import (
     GroupDosesSettings,
     HotWaterDose,
     MachineGroupStatus,
+    MachineStatus,
     PourOverRecipe,
     PourOverRecipeStep,
     PrebrewSettingTimes,
@@ -940,7 +941,8 @@ async def test_shot_counter_falls_back_to_websocket_callback(
 
     dashboard_callback.assert_called_once()
     config: ThingDashboardWebsocketConfig = dashboard_callback.call_args.args[0]
-    assert config.config[WidgetType.CM_MACHINE_STATUS].status == MachineState.BREWING
+    status = cast(MachineStatus, config.config[WidgetType.CM_MACHINE_STATUS])
+    assert status.status == MachineState.BREWING
 
 
 async def test_disconnect_bluetooth_shot_counter(
@@ -1123,7 +1125,8 @@ async def test_bluetooth_machine_mode_falls_back_to_websocket_callback(
     on_telemetry(BluetoothMachineTelemetry(machine_mode=MachineMode.STANDBY))
     dashboard_callback.assert_called_once()
     config: ThingDashboardWebsocketConfig = dashboard_callback.call_args.args[0]
-    assert config.config[WidgetType.CM_MACHINE_STATUS].mode == MachineMode.STANDBY
+    status = cast(MachineStatus, config.config[WidgetType.CM_MACHINE_STATUS])
+    assert status.mode == MachineMode.STANDBY
 
 
 async def test_bluetooth_shot_counter_active(

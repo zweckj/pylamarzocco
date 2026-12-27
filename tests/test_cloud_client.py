@@ -332,7 +332,6 @@ async def test_list_things(
     assert result[0].to_dict() == snapshot
 
 
-
 async def test_list_things_skips_unknown_models(
     mock_aiointercept: aiointercept,
     client: LaMarzoccoCloudClient,
@@ -370,6 +369,7 @@ async def test_list_things_skips_unknown_models(
     assert result[1].model_code is ModelCode.JAY_GRINDER
     assert result[1].model_name is ModelName.JAY_GRINDER
     assert "Skipping unsupported device XX001234" in caplog.text
+
 
 async def test_debug_log_masks_bluetooth_token(
     mock_aiointercept: aiointercept,
@@ -763,9 +763,7 @@ async def test_own_session_is_closed(mock_aiointercept: aiointercept) -> None:
 
         async with ClientSession() as session:
             close.reset_mock()
-            async with LaMarzoccoCloudClient(
-                "test", "test", MOCK_SECRET_DATA, session
-            ):
+            async with LaMarzoccoCloudClient("test", "test", MOCK_SECRET_DATA, session):
                 pass
             close.assert_not_called()
 
