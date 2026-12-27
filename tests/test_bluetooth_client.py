@@ -27,6 +27,7 @@ from pylamarzocco.const import (
 from pylamarzocco.exceptions import (
     BluetoothAuthenticationFailed,
     BluetoothConnectionFailed,
+    BluetoothInvalidResponse,
 )
 from pylamarzocco.models import (
     BluetoothBoilerDetails,
@@ -1088,9 +1089,14 @@ async def test_shot_counter_reconnects_after_disconnect(
 
 
 async def test_shot_counter_reconnect_retries_failed_connections(
-    bleak_client: FakeBleakClient, ble_device: BLEDevice
+    bleak_client: FakeBleakClient,
+    ble_device: BLEDevice,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Test the shot counter keeps reconnecting while connecting fails."""
+    """Test the shot counter keeps reconnecting while connecting fails.
+
+    That is normal while the machine is off, so it isn't logged as an error.
+    """
     connection_callback = MagicMock()
     client = LaMarzoccoBluetoothClient(ble_device, "token")
     with patch("pylamarzocco.clients._bluetooth.RECONNECT_INITIAL_DELAY", 0):
@@ -1103,6 +1109,7 @@ async def test_shot_counter_reconnect_retries_failed_connections(
     # initial connection + 2 failed reconnects + the successful one
     assert bleak_client.establish_connection.await_count == 4
     assert connection_callback.call_args_list == [call(True), call(False), call(True)]
+    assert not caplog.records
     await client.disconnect()
 
 
@@ -1282,6 +1289,45 @@ async def test_get_plumbed_in(
 
     assert await client.get_plumbed_in() is expected
     assert bleak_client.writes[-1] == (READ_CHAR, b"isPlumbedIn\x00")
+    await client.disconnect()
+
+
+async def test_empty_reading(
+    bleak_client: FakeBleakClient, ble_device: BLEDevice
+) -> None:
+    """Test an empty reply is a library error that keeps the connection.
+
+    Older firmware doesn't know every setting. It is also a ValueError, with which
+    the dashboard detects that.
+    """
+    bleak_client.values[READ_CHAR] = b"\x00"
+    client = LaMarzoccoBluetoothClient(ble_device, "token")
+
+    with pytest.raises(BluetoothInvalidResponse) as exc_info:
+        await client.get_plumbed_in()
+    await asyncio.sleep(0)
+
+    assert isinstance(exc_info.value, ValueError)
+    assert client.is_connected
+    await client.disconnect()
+
+
+@pytest.mark.parametrize("response", [b"\x00", b'{"id":"test-id"}'])
+async def test_invalid_command_reply_falls_back_to_cloud(
+    bleak_client: FakeBleakClient,
+    ble_device: BLEDevice,
+    mock_cloud_client: MagicMock,
+    response: bytes,
+) -> None:
+    """Test a command is sent over the cloud if the machine's reply is unreadable."""
+    bleak_client.values[SETTINGS_CHAR] = response
+    client = LaMarzoccoBluetoothClient(ble_device, "token")
+    machine = LaMarzoccoMachine("MR123456", mock_cloud_client, client)
+    mock_cloud_client.set_power.return_value = True
+
+    assert await machine.set_power(True)
+
+    mock_cloud_client.set_power.assert_called_once()
     await client.disconnect()
 
 

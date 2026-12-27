@@ -336,8 +336,8 @@ class LaMarzoccoMachine(LaMarzoccoThing):
 
         try:
             capabilities = await self._bluetooth_client.get_machine_capabilities()
-        except (BleakError, BluetoothConnectionFailed) as exc:
-            _LOGGER.error("Failed to get machine capabilities from Bluetooth: %s", exc)
+        except (BleakError, TimeoutError, BluetoothConnectionFailed) as exc:
+            _LOGGER.error("Failed to get machine capabilities from Bluetooth: %r", exc)
             raise
 
         # Update dashboard with capabilities information
@@ -365,8 +365,8 @@ class LaMarzoccoMachine(LaMarzoccoThing):
                 plumbed_in = False
             tank_status = await self._bluetooth_client.get_tank_status()
             boilers = await self._bluetooth_client.get_boilers()
-        except (BleakError, BluetoothConnectionFailed) as exc:
-            _LOGGER.error("Failed to get dashboard from Bluetooth: %s", exc)
+        except (BleakError, TimeoutError, BluetoothConnectionFailed) as exc:
+            _LOGGER.error("Failed to get dashboard from Bluetooth: %r", exc)
             raise
 
         water_ok = plumbed_in or tank_status
@@ -1201,7 +1201,7 @@ class LaMarzoccoMachine(LaMarzoccoThing):
                     result.message,
                     result.status,
                 )
-            except (BleakError, BluetoothConnectionFailed) as exc:
+            except (BleakError, TimeoutError, BluetoothConnectionFailed) as exc:
                 msg = "Could not send command to bluetooth device, even though initalized."
 
                 if self._cloud_client is None:

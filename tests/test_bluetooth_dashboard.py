@@ -1,5 +1,6 @@
 """Test Bluetooth dashboard functionality."""
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -694,3 +695,37 @@ async def test_get_dashboard_from_bluetooth_plumb_in_unsupported(
         NoWater, mock_machine_with_dashboard.dashboard.config[WidgetType.CM_NO_WATER]
     )
     assert no_water.allarm is True
+
+
+@pytest.mark.parametrize("error", [BluetoothConnectionFailed("boom"), TimeoutError()])
+@pytest.mark.parametrize(
+    ("method", "read", "message"),
+    [
+        (
+            LaMarzoccoMachine.get_dashboard_from_bluetooth,
+            "get_machine_mode",
+            "Failed to get dashboard",
+        ),
+        (
+            LaMarzoccoMachine.get_model_info_from_bluetooth,
+            "get_machine_capabilities",
+            "Failed to get machine capabilities",
+        ),
+    ],
+)
+async def test_bluetooth_read_error(
+    mock_machine_with_dashboard: LaMarzoccoMachine,
+    mock_bluetooth_client: MagicMock,
+    caplog: pytest.LogCaptureFixture,
+    method: Callable[[LaMarzoccoMachine], Awaitable[None]],
+    read: str,
+    message: str,
+    error: Exception,
+) -> None:
+    """Test all errors while reading from the machine are logged and raised."""
+    getattr(mock_bluetooth_client, read).side_effect = error
+
+    with pytest.raises(type(error)):
+        await method(mock_machine_with_dashboard)
+
+    assert message in caplog.text

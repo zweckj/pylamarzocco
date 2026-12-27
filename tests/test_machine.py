@@ -203,7 +203,16 @@ BLUETOOTH_COMMANDS = [
 ]
 
 
-@pytest.mark.parametrize("ble_fails", [False, True], ids=["bluetooth", "cloud"])
+@pytest.mark.parametrize(
+    "ble_error",
+    [
+        None,
+        BluetoothConnectionFailed("Bluetooth error"),
+        BleakError("Bluetooth error"),
+        TimeoutError(),
+    ],
+    ids=["bluetooth", "cloud", "cloud_bleak_error", "cloud_timeout"],
+)
 @pytest.mark.parametrize(
     (
         "method",
@@ -229,21 +238,19 @@ async def test_bluetooth_command_with_cloud_fallback(
     ble_kwargs: dict[str, Any],
     cloud_method: str,
     cloud_kwargs: dict[str, Any],
-    ble_fails: bool,
+    ble_error: Exception | None,
 ) -> None:
     """Test commands are sent over Bluetooth, falling back to the cloud."""
     if model_code is not None:
         mock_machine.dashboard.model_code = model_code
-    if ble_fails:
-        getattr(
-            mock_bluetooth_client, ble_method
-        ).side_effect = BluetoothConnectionFailed("Bluetooth error")
+    if ble_error is not None:
+        getattr(mock_bluetooth_client, ble_method).side_effect = ble_error
     getattr(mock_cloud_client, cloud_method).return_value = True
 
     assert await getattr(mock_machine, method)(*args)
 
     getattr(mock_bluetooth_client, ble_method).assert_called_once_with(**ble_kwargs)
-    if ble_fails:
+    if ble_error is not None:
         getattr(mock_cloud_client, cloud_method).assert_called_once_with(
             serial_number=serial, **cloud_kwargs
         )
@@ -1253,13 +1260,15 @@ async def test_rejected_bluetooth_command_is_logged(
     mock_cloud_client.set_power.assert_called_once()
 
 
+@pytest.mark.parametrize("error", [BluetoothConnectionFailed("boom"), TimeoutError()])
 async def test_bluetooth_failure_without_cloud(
     mock_bluetooth_client: MagicMock,
     serial: str,
+    error: Exception,
 ) -> None:
     """Test a failing Bluetooth command without cloud fallback."""
     machine = LaMarzoccoMachine(serial, bluetooth_client=mock_bluetooth_client)
-    mock_bluetooth_client.set_power.side_effect = BluetoothConnectionFailed("boom")
+    mock_bluetooth_client.set_power.side_effect = error
     assert not await machine.set_power(True)
 
 

@@ -13,6 +13,7 @@ from typing import Any, Callable, Concatenate, Coroutine
 from bleak import BaseBleakScanner, BleakClient, BleakError, BleakScanner, BLEDevice
 from bleak.backends.characteristic import BleakGATTCharacteristic
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from mashumaro.exceptions import MissingField
 
 from pylamarzocco.const import (
     BluetoothBrewingState,
@@ -24,6 +25,7 @@ from pylamarzocco.const import (
 from pylamarzocco.exceptions import (
     BluetoothAuthenticationFailed,
     BluetoothConnectionFailed,
+    BluetoothInvalidResponse,
 )
 from pylamarzocco.models import (
     BluetoothBoilerDetails,
@@ -122,11 +124,14 @@ def disconnect_on_exception[T: "LaMarzoccoBluetoothClient", _R, **P](
             # keep write -> read pairs atomic so responses can't interleave
             async with self._request_lock:
                 return await func(self, *args, **kwargs)
+        except BluetoothInvalidResponse:
+            # the connection works, older firmware doesn't know every setting
+            raise
         except (BleakError, TimeoutError, BluetoothConnectionFailed):
             # a single failed command must not kill a running shot counter
             if not (self._shot_counter_enabled and self.is_connected):
                 # Disconnect on error (outside the lock to avoid deadlock)
-                asyncio.create_task(self._drop_connection())
+                self._schedule_drop_connection()
             raise
 
     return wrapper
@@ -159,6 +164,7 @@ class LaMarzoccoBluetoothClient:
         self._request_lock: asyncio.Lock = asyncio.Lock()
         self._authentication_failed = False
         self._disconnect_task: asyncio.Task[None] | None = None
+        self._drop_connection_tasks: set[asyncio.Task[None]] = set()
         self._connection_callbacks: list[Callable[[bool], Any]] = []
         self._reported_connected = False
 
@@ -252,7 +258,7 @@ class LaMarzoccoBluetoothClient:
                     await self._connect(use_services_cache=False)
             except BaseException as e:
                 # also on cancellation: never keep an unauthenticated link
-                _logger.error("Failed to connect to Bluetooth device: %r", e)
+                _logger.debug("Failed to connect to Bluetooth device: %r", e)
                 client, self._client = self._client, None
                 if client is not None and client.is_connected:
                     with suppress(Exception):
@@ -324,6 +330,13 @@ class LaMarzoccoBluetoothClient:
             except Exception as e:
                 _logger.error("Error disconnecting from Bluetooth device: %s", e)
         self._set_connected(False)
+
+    def _schedule_drop_connection(self) -> None:
+        """Disconnect in the background."""
+        task = asyncio.create_task(self._drop_connection())
+        # the event loop only keeps weak references to tasks
+        self._drop_connection_tasks.add(task)
+        task.add_done_callback(self._drop_connection_tasks.discard)
 
     async def _drop_connection(self) -> None:
         """Disconnect without stopping the shot counter (it will reconnect)."""
@@ -671,7 +684,13 @@ class LaMarzoccoBluetoothClient:
 
     async def __read_value_from_machine(self, setting: BluetoothReadSetting) -> Any:
         await self.__write_bluetooth_message(setting.value, READ_CHARACTERISTIC)
-        return json.loads(await self._read_bluetooth_message())
+        message = await self._read_bluetooth_message()
+        try:
+            return json.loads(message)
+        except json.JSONDecodeError as err:
+            raise BluetoothInvalidResponse(
+                f"Invalid reply for {setting}: {message!r}"
+            ) from err
 
     async def _read_bluetooth_message(
         self, characteristic: str = READ_CHARACTERISTIC
@@ -723,7 +742,12 @@ class LaMarzoccoBluetoothClient:
             json.dumps({"name": name, "parameter": parameter}, separators=(",", ":"))
         )
         result = await self._read_bluetooth_message(WRITE_CHARACTERISTIC)
-        return BluetoothCommandStatus.from_json(result)
+        try:
+            return BluetoothCommandStatus.from_json(result)
+        except (ValueError, MissingField) as err:
+            raise BluetoothInvalidResponse(
+                f"Invalid reply for {name}: {result!r}"
+            ) from err
 
     async def _resolve_characteristic(
         self, characteristic: str
@@ -757,7 +781,7 @@ class LaMarzoccoBluetoothClient:
         )
         await self._client.clear_cache()
         # Schedule disconnect outside the lock to avoid deadlock
-        asyncio.create_task(self._drop_connection())
+        self._schedule_drop_connection()
         raise BluetoothConnectionFailed(
             f"Could not find characteristic {characteristic} on machine."
         )
