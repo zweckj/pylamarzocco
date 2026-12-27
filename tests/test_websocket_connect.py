@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Generator
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from aiohttp import (
@@ -36,6 +37,19 @@ from .conftest import (
 )
 
 pytestmark = pytest.mark.usefixtures("mock_access_token")
+
+
+@pytest.fixture(name="reconnect_delay", autouse=True)
+def fixture_reconnect_delay() -> Generator[AsyncMock]:
+    """Skip the delays between connections."""
+    with patch("pylamarzocco.clients._cloud.asyncio.sleep", AsyncMock()) as sleep:
+        yield sleep
+
+
+async def close_connection(ws: web.WebSocketResponse) -> None:
+    """Accept a connection, and close it right away."""
+    await accept_stomp_connection(ws, [])
+    await ws.close()
 
 
 @pytest.mark.parametrize(
@@ -326,3 +340,95 @@ async def test_websocket_cancellation_unsubscribes(
     assert frames[2][1] == {"id": frames[1][1]["id"]}
     assert client.websocket.connected is False
     disconnect_callback.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("constant", "value", "delays"),
+    [
+        pytest.param("RECONNECT_MAX_DELAY", 60, [1, 2, 4, 8], id="grows"),
+        pytest.param("RECONNECT_MAX_DELAY", 3, [1, 2, 3, 3], id="limited"),
+        pytest.param("RECONNECT_RESET_TIME", 0, [1, 1, 1, 1], id="starts_over"),
+    ],
+)
+async def test_websocket_reconnect_delay(
+    mock_aiointercept: aiointercept,
+    client: LaMarzoccoCloudClient,
+    serial: str,
+    reconnect_delay: AsyncMock,
+    constant: str,
+    value: int,
+    delays: list[int],
+) -> None:
+    """A server that keeps closing the connection isn't flooded with new ones."""
+    for _ in delays:
+        add_websocket_endpoint(mock_aiointercept, close_connection)
+    mock_aiointercept.get(WEBSOCKET_URL, status=401)
+
+    with patch(f"pylamarzocco.clients._cloud.{constant}", value):
+        async with asyncio.timeout(5):
+            await client.websocket_connect(serial)
+
+    assert reconnect_delay.await_args_list == [call(delay) for delay in delays]
+
+
+async def test_websocket_without_auto_reconnect(
+    mock_aiointercept: aiointercept, client: LaMarzoccoCloudClient, serial: str
+) -> None:
+    """Without auto_reconnect, the connection is only made once."""
+    add_websocket_endpoint(mock_aiointercept, close_connection)
+    connect_callback = MagicMock()
+
+    async with asyncio.timeout(5):
+        await client.websocket_connect(
+            serial, connect_callback=connect_callback, auto_reconnect=False
+        )
+
+    connect_callback.assert_called_once()
+    assert len(mock_aiointercept.requests[HANDSHAKE_KEY]) == 1
+
+
+async def test_websocket_cancelled_while_waiting(
+    mock_aiointercept: aiointercept,
+    client: LaMarzoccoCloudClient,
+    serial: str,
+    reconnect_delay: AsyncMock,
+) -> None:
+    """Cancelling also works between two connections."""
+    add_websocket_endpoint(mock_aiointercept, close_connection)
+    # only once, the test server sleeps as well
+    reconnect_delay.side_effect = [asyncio.CancelledError, *[None] * 100]
+
+    async with asyncio.timeout(5):
+        await client.websocket_connect(serial)
+
+    assert len(mock_aiointercept.requests[HANDSHAKE_KEY]) == 1
+
+
+async def test_websocket_second_call_replaces_waiting_one(
+    mock_aiointercept: aiointercept,
+    client: LaMarzoccoCloudClient,
+    serial: str,
+    reconnect_delay: AsyncMock,
+) -> None:
+    """Only one connection is made if it is called again while waiting.
+
+    Home Assistant does that every minute as long as the websocket isn't connected.
+    """
+    waiting, wake_up = asyncio.Event(), asyncio.Event()
+
+    async def wait(_: float) -> None:
+        waiting.set()
+        await wake_up.wait()
+
+    reconnect_delay.side_effect = wait
+    add_websocket_endpoint(mock_aiointercept, close_connection)
+    mock_aiointercept.get(WEBSOCKET_URL, status=401)
+
+    async with asyncio.timeout(5):
+        first_call = asyncio.create_task(client.websocket_connect(serial))
+        await waiting.wait()
+        await client.websocket_connect(serial, auto_reconnect=False)
+        wake_up.set()
+        await first_call
+
+    assert len(mock_aiointercept.requests[HANDSHAKE_KEY]) == 2

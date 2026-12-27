@@ -454,6 +454,44 @@ async def test_failed_command_returns_without_waiting_for_timeout(
     assert result is False
 
 
+@pytest.mark.parametrize("status", ["Pending", "InProgress"])
+async def test_command_waits_for_final_status(
+    mock_aiointercept: aiointercept,
+    serial: str,
+    client: LaMarzoccoCloudClient,
+    status: str,
+) -> None:
+    """A command that is still running is neither successful nor failed."""
+
+    url = f"{CUSTOMER_APP_URL}/things/{serial}/command/CoffeeMachineChangeMode"
+    mock_aiointercept.post(url=url, status=200, payload=MOCK_COMMAND_RESPONSE)
+    commands = [
+        {"id": "mock-id", "status": status, "errorCode": None},
+        {"id": "mock-id", "status": "Success", "errorCode": None},
+    ]
+
+    async with websocket_pushing(mock_aiointercept, client, serial, commands):
+        assert await client.set_power(serial, False) is True
+
+
+async def test_repeated_command_result(
+    mock_aiointercept: aiointercept,
+    serial: str,
+    client: LaMarzoccoCloudClient,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A result that is sent twice at once doesn't lose the dashboard update."""
+
+    url = f"{CUSTOMER_APP_URL}/things/{serial}/command/CoffeeMachineChangeMode"
+    mock_aiointercept.post(url=url, status=200, payload=MOCK_COMMAND_RESPONSE)
+    commands = [{"id": "mock-id", "status": "Success", "errorCode": None}] * 2
+
+    async with websocket_pushing(mock_aiointercept, client, serial, commands):
+        assert await client.set_power(serial, False) is True
+
+    assert "Error during callback" not in caplog.text
+
+
 async def test_pending_command_ws_validation_timeout(
     mock_aiointercept: aiointercept,
     serial: str,
